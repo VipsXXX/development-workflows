@@ -1,0 +1,81 @@
+name: Create Release
+
+on:
+  workflow_dispatch:
+    inputs:
+      bump:
+        description: "Select version increment"
+        required: true
+        type: choice
+        options:
+          - patch
+          - minor
+          - major
+
+permissions:
+  contents: write
+  packages: write
+
+concurrency:
+  group: release-${{ github.repository }}
+  cancel-in-progress: false
+
+jobs:
+  prepare-release:
+    name: Prepare Release
+
+    uses: VipsXXX/development-workflows/.github/workflows/release.yml@v1.3.1
+
+    with:
+      bump: ${{ inputs.bump }}
+
+    permissions:
+      contents: write
+
+  publish-container:
+    name: Publish Versioned Container
+
+    needs: prepare-release
+
+    uses: VipsXXX/development-workflows/.github/workflows/container-cd.yml@v1.4.0
+
+    with:
+      dockerfile: Dockerfile
+      context: .
+      platforms: linux/amd64
+      publish-latest: false
+      version: ${{ needs.prepare-release.outputs.version }}
+      source-ref: ${{ needs.prepare-release.outputs.version }}
+
+    permissions:
+      contents: read
+      packages: write
+
+  publish-release:
+    name: Publish GitHub Release
+
+    needs:
+      - prepare-release
+      - publish-container
+
+    runs-on: ubuntu-latest
+
+    permissions:
+      contents: write
+
+    steps:
+      - name: Publish Release
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+          VERSION: ${{ needs.prepare-release.outputs.version }}
+        run: |
+          gh release edit "$VERSION" \
+            --repo "$GITHUB_REPOSITORY" \
+            --draft=false
+
+      - name: Show release information
+        env:
+          VERSION: ${{ needs.prepare-release.outputs.version }}
+        run: |
+          echo "Release published successfully: $VERSION"
+          echo "Container image: ghcr.io/${GITHUB_REPOSITORY,,}:$VERSION"
