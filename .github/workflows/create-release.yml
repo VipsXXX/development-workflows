@@ -1,16 +1,41 @@
-name: Create Release
+name: Reusable Create Release
 
 on:
-  workflow_dispatch:
+  workflow_call:
     inputs:
       bump:
-        description: "Select version increment"
+        description: "Version increment: major, minor or patch"
         required: true
-        type: choice
-        options:
-          - patch
-          - minor
-          - major
+        type: string
+
+      dockerfile:
+        description: "Path to Dockerfile"
+        required: false
+        type: string
+        default: "Dockerfile"
+
+      context:
+        description: "Docker build context"
+        required: false
+        type: string
+        default: "."
+
+      image-name:
+        description: "Container image name"
+        required: false
+        type: string
+        default: ""
+
+      platforms:
+        description: "Target container platforms"
+        required: false
+        type: string
+        default: "linux/amd64"
+
+    outputs:
+      version:
+        description: "Published release version"
+        value: ${{ jobs.prepare-release.outputs.version }}
 
 permissions:
   contents: write
@@ -40,9 +65,10 @@ jobs:
     uses: VipsXXX/development-workflows/.github/workflows/container-cd.yml@v1.4.0
 
     with:
-      dockerfile: Dockerfile
-      context: .
-      platforms: linux/amd64
+      dockerfile: ${{ inputs.dockerfile }}
+      context: ${{ inputs.context }}
+      image-name: ${{ inputs.image-name }}
+      platforms: ${{ inputs.platforms }}
       publish-latest: false
       version: ${{ needs.prepare-release.outputs.version }}
       source-ref: ${{ needs.prepare-release.outputs.version }}
@@ -78,4 +104,3 @@ jobs:
           VERSION: ${{ needs.prepare-release.outputs.version }}
         run: |
           echo "Release published successfully: $VERSION"
-          echo "Container image: ghcr.io/${GITHUB_REPOSITORY,,}:$VERSION"
