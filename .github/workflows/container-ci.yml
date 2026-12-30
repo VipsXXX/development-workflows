@@ -1,0 +1,177 @@
+name: Reusable Container CI
+
+on:
+  workflow_call:
+    inputs:
+      dockerfile:
+        description: "Path to Dockerfile"
+        required: false
+        type: string
+        default: "Dockerfile"
+
+      context:
+        description: "Docker build context"
+        required: false
+        type: string
+        default: "."
+
+      image-name:
+        description: "Temporary image name"
+        required: false
+        type: string
+        default: "container-ci-test"
+
+      validation-mode:
+        description: "Validation mode: build, http or command"
+        required: false
+        type: string
+        default: "build"
+
+      container-port:
+        description: "Internal application port"
+        required: false
+        type: number
+        default: 8000
+
+      health-path:
+        description: "HTTP health endpoint"
+        required: false
+        type: string
+        default: "/health"
+
+      health-timeout:
+        description: "Maximum HTTP health check wait in seconds"
+        required: false
+        type: number
+        default: 60
+
+      test-command:
+        description: "Arguments passed to the container in command mode"
+        required: false
+        type: string
+        default: "--help"
+
+permissions:
+  contents: read
+
+jobs:
+  container-test:
+    name: Build and Test Container
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+
+    env:
+      IMAGE_NAME: ${{ inputs.image-name }}
+      DOCKERFILE: ${{ inputs.dockerfile }}
+      BUILD_CONTEXT: ${{ inputs.context }}
+      VALIDATION_MODE: ${{ inputs.validation-mode }}
+      CONTAINER_PORT: ${{ inputs.container-port }}
+      HEALTH_PATH: ${{ inputs.health-path }}
+      HEALTH_TIMEOUT: ${{ inputs.health-timeout }}
+      TEST_COMMAND: ${{ inputs.test-command }}
+
+    steps:
+      - name: Checkout repository
+        uses: actions/checkout@v6
+
+      - name: Validate configuration
+        shell: bash
+        run: |
+          case "$VALIDATION_MODE" in
+            build|http|command) ;;
+            *)
+              echo "Invalid validation mode: $VALIDATION_MODE"
+              exit 1
+              ;;
+          esac
+
+          if [[ ! -f "$DOCKERFILE" ]]; then
+            echo "Dockerfile not found: $DOCKERFILE"
+            exit 1
+          fi
+
+          if [[ ! -d "$BUILD_CONTEXT" ]]; then
+            echo "Build context not found: $BUILD_CONTEXT"
+            exit 1
+          fi
+
+          if ! [[ "$HEALTH_TIMEOUT" =~ ^[0-9]+$ ]] ||
+             (( HEALTH_TIMEOUT < 1 || HEALTH_TIMEOUT > 600 )); then
+            echo "Health timeout must be between 1 and 600 seconds"
+            exit 1
+          fi
+
+          if ! [[ "$CONTAINER_PORT" =~ ^[0-9]+$ ]] ||
+             (( CONTAINER_PORT < 1 || CONTAINER_PORT > 65535 )); then
+            echo "Invalid container port"
+            exit 1
+          fi
+
+          if [[ "$HEALTH_PATH" != /* ]]; then
+            echo "Health path must begin with /"
+            exit 1
+          fi
+
+      - name: Build container image
+        shell: bash
+        run: |
+          docker build \
+            -f "$DOCKERFILE" \
+            -t "$IMAGE_NAME:ci" \
+            "$BUILD_CONTEXT"
+
+      - name: Start HTTP container
+        if: env.VALIDATION_MODE == 'http'
+        shell: bash
+        run: |
+          docker run -d \
+            --name container-ci-test \
+            -p "127.0.0.1:18080:$CONTAINER_PORT" \
+            "$IMAGE_NAME:ci"
+
+      - name: Validate HTTP endpoint
+        if: env.VALIDATION_MODE == 'http'
+        shell: bash
+        run: |
+          URL="http://127.0.0.1:18080$HEALTH_PATH"
+          END=$((SECONDS + HEALTH_TIMEOUT))
+
+          until curl --fail --silent --show-error \
+            --max-time 3 "$URL"; do
+
+            if (( SECONDS >= END )); then
+              echo "HTTP health check failed: $URL"
+              docker logs container-ci-test
+              exit 1
+            fi
+
+            if [[ "$(docker inspect -f '{{.State.Running}}' \
+              container-ci-test)" != "true" ]]; then
+              echo "Container stopped unexpectedly"
+              docker logs container-ci-test
+              exit 1
+            fi
+
+            sleep 2
+          done
+
+          echo "HTTP health check passed"
+
+      - name: Validate command
+        if: env.VALIDATION_MODE == 'command'
+        shell: bash
+        run: |
+          read -r -a ARGS <<< "$TEST_COMMAND"
+          docker run --rm "$IMAGE_NAME:ci" "${ARGS[@]}"
+
+      - name: Show container logs
+        if: always() && env.VALIDATION_MODE == 'http'
+        shell: bash
+        run: |
+          docker logs container-ci-test || true
+
+      - name: Cleanup
+        if: always()
+        shell: bash
+        run: |
+          docker rm -f container-ci-test 2>/dev/null || true
