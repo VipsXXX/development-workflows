@@ -50,7 +50,7 @@ jobs:
             git tag -l |
             grep -E '^v[0-9]+\.[0-9]+\.[0-9]+$' |
             sort -V |
-            tail -n 1
+            tail -n 1 || true
           )
 
           if [[ -z "$LAST_VERSION" ]]; then
@@ -83,7 +83,7 @@ jobs:
 
           if git rev-parse -q --verify \
             "refs/tags/$NEW_VERSION" >/dev/null; then
-            echo "Version already exists"
+            echo "Version already exists: $NEW_VERSION"
             exit 1
           fi
 
